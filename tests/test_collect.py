@@ -64,14 +64,16 @@ class Brief(unittest.TestCase):
         self.assertEqual(len(items), 1)
         self.assertEqual([(f["t"], f["ok"]) for f in items[0]["f"]], [("두 곳", True), ("한 곳", False)])
 
-    def test_left_out_stories_are_asked_again(self):
+    def test_one_failed_batch_does_not_lose_the_rest(self):
         stories = [c.Story([art("가", f"소식 {i}"), art("나", f"소식 {i}")]) for i in range(20)]
         asked = []
 
         def ask(key, prompt, state, month, *rest, **more):
             asked.append(prompt)
             state["spent"] = {month: .01}
-            n = 1 if len(asked) == 1 else prompt.count("## 묶음")
+            n = prompt.count("## 묶음")
+            if len(asked) == 1:
+                raise RuntimeError("broken answer")
             return [{"groups": [g], "title": "제목", "facts": [{"text": "사실", "src": [g * 2]}]} for g in range(1, n + 1)]
         real, c.ask, compare, c.compare = c.ask, ask, c.compare, lambda *a: None
         try:
@@ -79,8 +81,8 @@ class Brief(unittest.TestCase):
             c.summarize("k", stories, state, NOW)
         finally:
             c.ask, c.compare = real, compare
-        self.assertEqual(len(asked), 3)
-        self.assertEqual(len(state["brief"]["items"]), 20)
+        self.assertEqual(len(asked), 2)
+        self.assertEqual(len(state["brief"]["items"]), 8)
 
     def test_claims_are_balanced_and_sourced(self):
         left, right = {1: art("가", "[사설] 하나", "LEFT")}, {101: art("나", "[사설] 둘", "RIGHT")}

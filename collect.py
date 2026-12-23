@@ -298,10 +298,9 @@ PROMPT = """너는 여러 매체의 기사를 비교해 확인된 사실만 추�
 기사 자료 (번호 | 매체 | 제목 | 앞부분):
 """
 
-RANKED = "- 중요한 순서로 늘어놓는다. 여러 매체가 다룬 묶음은 빠뜨리지 않는다. 억지로 개수를 채우지 않는다."
 EVERY = "- 연예, 스포츠, 광고가 아니면 묶음을 하나도 빠뜨리지 않고 모두 쓴다."
-BATCH, REST = 12, 36
-BRIEF = 3  # raise this to have the summary rewritten at the next run
+BATCH = 12
+BRIEF = 4  # raise this to have the summary rewritten at the next run
 
 
 def slot_due(last, now):
@@ -413,27 +412,28 @@ def summarize(key, stories, state, now):
     groups = choose(stories)
     if not groups:
         return
-    items = to_items(ask(key, prompt_for(groups, RANKED), state, month), groups)
-    if not items:
-        raise RuntimeError("AI가 요약을 만들지 못했어요.")
-    print("AI: first answer", len(items), "of", len(groups))
-    # The first answer tends to hold only a handful, so what it left out is asked for again in small batches.
-    seen = {u for i in items for u in i["all"]}
-    rest = [s for s, _ in groups if not any(a["u"] in seen for a in s.arts)][:REST]
-    for k in range(0, len(rest), BATCH):
-        if state["spent"][month] >= cap:
+    # Small batches: asked for everything at once, the model answers for only a handful.
+    # The first batch holds the biggest stories, and there the AI also decides which ones belong at the very top.
+    items, problem = [], None
+    stories = [s for s, _ in groups]
+    for k in range(0, len(stories), BATCH):
+        if k and state.get("spent", {}).get(month, 0) >= cap:
             break
-        part = number(rest[k:k + BATCH])
+        part = number(stories[k:k + BATCH])
         try:
             more = to_items(ask(key, prompt_for(part, EVERY), state, month), part)
         except RuntimeError as e:
             print("AI: batch failed,", e)
+            problem = problem or e
             continue
         print("AI: batch", len(more), "of", len(part))
         section = {a["u"]: s.section for s, _ in part for a in s.arts}
         for i in more:
-            i["s"] = section[i["all"][0]]
+            if k or section[i["all"][0]] == "ai":
+                i["s"] = section[i["all"][0]]
         items += more
+    if not items:
+        raise problem or RuntimeError("AI가 요약을 만들지 못했어요.")
     print(f"AI: ${state['spent'][month]:.3f} this month")
     old = state.get("brief") or {}
     state["brief"] = {"v": BRIEF, "at": int(now), "items": items, "sides": old.get("sides")}
@@ -531,7 +531,10 @@ def compare(key, items, state, month, now):
     prompt += "# 진보 쪽 자료\n" + (f"0 | {SHOW} 방송 |\n{show['notes'][:6000]}\n" if show else "") + lines(left) + "# 보수 쪽 자료\n" + lines(right)
     schema = issues_schema(topic="s", left="s*", leftSrc="n*", right="s*", rightSrc="n*")
     for _ in range(2):
-        found = to_claims(ask(key, prompt, state, month, "issues", schema), show, left, right)
+        answer = ask(key, prompt, state, month, "issues", schema)
+        found = to_claims(answer, show, left, right)
+        if not found:
+            print("AI: unused answer", json.dumps(answer, ensure_ascii=False)[:1500])
         print(f"AI: two sides {len(found)}, show {'yes' if show else 'no'}, {len(left)} left, {len(right)} right, ${state['spent'][month]:.3f} this month")
         if found:
             break
