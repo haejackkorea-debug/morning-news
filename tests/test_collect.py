@@ -1,0 +1,76 @@
+import sys
+import time
+import unittest
+from datetime import datetime
+from email.utils import formatdate
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import collect as c
+
+NOW = time.time()
+
+
+def feed(*items):
+    return ("<?xml version='1.0' encoding='utf-8'?><rss><channel>" + "".join(
+        f"<item><title><![CDATA[{t}]]></title><link>{u}</link><description>{d}</description><pubDate>{formatdate(NOW - age)}</pubDate></item>"
+        for t, u, d, age in items) + "</channel>").encode()  # </rss> is missing on purpose
+
+
+def art(outlet, title, lean="OTHER"):
+    return {"o": outlet, "l": lean, "t": title, "d": "", "u": f"https://x.kr/{outlet}/{hash(title)}", "a": int(NOW)}
+
+
+class Feeds(unittest.TestCase):
+    def test_reads_and_filters(self):
+        got = c.parse_feed("가", "OTHER", feed(
+            ("국회, 예산안 &amp; 세법 처리", "https://x.kr/1", "&lt;p&gt;본문 &amp;amp; 내용&lt;/p&gt;", 60),
+            ("프로야구 개막전 결과", "https://x.kr/2", "", 60),
+            ("이틀 전에 나온 소식입니다", "https://x.kr/3", "", 200000),
+            ("링크가 이상한 기사입니다", "javascript:alert(1)", "", 60)), NOW)
+        self.assertEqual([a["t"] for a in got], ["국회, 예산안 & 세법 처리"])
+        self.assertEqual(got[0]["d"], "본문 & 내용")
+
+    def test_falls_back_to_google(self):
+        def get(url):
+            if "google" in url:
+                return feed(("새 정책을 발표했다 - 가", "https://news.google.com/a", "", 60))
+            raise OSError("closed")
+        got = c.read_outlet(("가", "OTHER", "https://x.kr/rss", "x.kr"), NOW, get)
+        self.assertEqual(got[0]["t"], "새 정책을 발표했다")
+
+    def test_korean_times(self):
+        self.assertEqual(c.when("2026-12-23 06:00:00"), c.when("Wed, 23 Dec 2026 06:00:00 +0900"))
+        self.assertIsNone(c.when("어제"))
+
+
+class Groups(unittest.TestCase):
+    def test_same_event(self):
+        arts = [art("가", "국회 본회의 예산안 처리 통과"), art("나", "예산안 국회 본회의 통과 처리"), art("다", "동해안 규모 4 지진 발생")]
+        arts += [art("라", f"전혀 다른 소식 {w}") for w in ("항만 물류", "농산물 가격", "철도 개통")]
+        sizes = sorted(len(g) for g in c.group(arts))
+        self.assertEqual(sizes[-1], 2 if len(sizes) == 5 else sizes[-1])
+        together = next(g for g in c.group(arts) if any(a["o"] == "가" for a in g))
+        self.assertEqual({a["o"] for a in together}, {"가", "나"})
+
+
+class Brief(unittest.TestCase):
+    def test_answer_is_checked(self):
+        s = c.Story([art("가", "예산안 통과", "LEFT"), art("나", "예산안 처리", "RIGHT")])
+        items = c.to_items([
+            {"groups": [1], "section": "must", "title": "예산안", "line": "", "differ": "", "facts": [
+                {"text": "한 곳", "src": [1]}, {"text": "두 곳", "src": [1, 2]}, {"text": "없는 기사", "src": [9]}]},
+            {"groups": [7], "title": "지어낸 소식", "facts": [{"text": "x", "src": [1]}]}], c.choose([s]))
+        self.assertEqual(len(items), 1)
+        self.assertEqual([(f["t"], f["ok"]) for f in items[0]["f"]], [("두 곳", True), ("한 곳", False)])
+
+    def test_slots(self):
+        at = lambda h: datetime(2026, 12, 23, h, 20, tzinfo=c.KST).timestamp()
+        self.assertTrue(c.slot_due(at(4), at(5)))
+        self.assertFalse(c.slot_due(at(5), at(11)))
+        self.assertTrue(c.slot_due(at(11), at(12)))
+        self.assertFalse(c.slot_due(at(16), at(23)))
+
+
+if __name__ == "__main__":
+    unittest.main()

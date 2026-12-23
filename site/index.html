@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; manifest-src 'self'; connect-src 'self' https://api.open-meteo.com https://geocoding-api.open-meteo.com; base-uri 'none'; form-action 'none'">
+<title>아침 뉴스</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="manifest" href="app.webmanifest">
+<link rel="preload" href="fonts/nanum_800.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<aside>
+  <section class="now" aria-label="오늘과 내일">
+    <p id="date"></p>
+    <p id="clock"></p>
+    <div id="work"></div>
+  </section>
+  <section class="weather" aria-labelledby="place">
+    <h2 id="place">날씨</h2>
+    <div id="weather"><p class="dim">날씨를 불러오고 있어요.</p></div>
+  </section>
+  <button id="open" type="button">동네와 근무일 설정</button>
+</aside>
+<main>
+  <header>
+    <h1>뉴스</h1>
+    <p id="fresh" role="status">뉴스를 불러오고 있어요.</p>
+  </header>
+  <div class="cols">
+    <div>
+      <section id="must" hidden><h2>지금 볼 뉴스</h2><div></div></section>
+      <section id="top" hidden><h2>인기</h2><div></div></section>
+    </div>
+    <section id="ai" hidden><h2>IT와 AI</h2><div></div></section>
+  </div>
+</main>
+<dialog id="setup" aria-labelledby="setup-title">
+  <h2 id="setup-title">동네와 근무일</h2>
+  <p class="dim">이 컴퓨터의 크롬에만 저장되고 인터넷에는 올라가지 않아요.</p>
+  <label for="town">날씨를 볼 동네</label>
+  <div class="find"><input id="town" autocomplete="off" placeholder="예: 목포"><button id="search" type="button">찾기</button></div>
+  <div id="found"></div>
+  <label for="sat">쉬는 토요일</label>
+  <select id="sat"><option value="off">모두 쉼</option><option value="odd">홀수 날짜만 쉼</option><option value="even">짝수 날짜만 쉼</option><option value="work">모두 근무</option></select>
+  <label class="check"><input id="red" type="checkbox"> 설과 추석 말고 다른 빨간날도 쉬어요</label>
+  <label for="hours">근무 시간</label>
+  <input id="hours" autocomplete="off" placeholder="예: 09:00~18:00">
+  <div class="end"><button id="cancel" type="button">취소</button><button id="save" class="main" type="button">저장</button></div>
+</dialog>
+</body>
+</html>
