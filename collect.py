@@ -300,6 +300,7 @@ PROMPT = """너는 여러 매체의 기사를 비교해 확인된 사실만 추�
 
 EVERY = "- 연예, 스포츠, 광고가 아니면 묶음을 하나도 빠뜨리지 않고 모두 쓴다."
 BATCH = 12
+COMPARE = 1  # the same for the two-sided part alone
 BRIEF = 4  # raise this to have the summary rewritten at the next run
 
 
@@ -361,6 +362,8 @@ def ask(key, parts, state, month, name="items", schema=FACTS, low=False, timeout
     text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
     try:
         got = json.loads(text[text.index("{"):text.rindex("}") + 1])
+        if "leftTopics" in got:
+            print("AI: topics", got["leftTopics"], "|", got.get("rightTopics"))
         return got[name]
     except (ValueError, KeyError):
         raise RuntimeError("AI가 답을 제대로 만들지 못했어요.") from None
@@ -437,8 +440,13 @@ def summarize(key, stories, state, now):
     print(f"AI: ${state['spent'][month]:.3f} this month")
     old = state.get("brief") or {}
     state["brief"] = {"v": BRIEF, "at": int(now), "items": items, "sides": old.get("sides")}
+    try_compare(key, state, now)
+
+
+def try_compare(key, state, now):
+    state["brief"]["compared"] = COMPARE
     try:
-        compare(key, items, state, month, now)
+        compare(key, state["brief"]["items"], state, month_of(now), now)
     except RuntimeError as e:
         print("AI: two sides failed,", e)  # the earlier comparison stays
 
@@ -506,7 +514,7 @@ def listen(key, state, month, now):
 
 
 def compare(key, items, state, month, now):
-    show = listen(key, state, month, now) if state["spent"][month] < monthly_cap() else None
+    show = listen(key, state, month, now) if state.setdefault("spent", {}).get(month, 0) < monthly_cap() else None
     eds = [a for a in state.get("editorials", []) if not TECH.search(a["t"])]
     left = dict(enumerate([a for a in eds if a["l"] == "LEFT"][:9], 1))
     right = dict(enumerate([a for a in eds if a["l"] == "RIGHT"][:9], 101))
@@ -518,18 +526,23 @@ def compare(key, items, state, month, now):
 - 방송(0번)이 다룬 사건을 보수 쪽 자료도 다뤘으면 그 쟁점을 맨 앞에 쓴다.
 - IT, AI, 과학 기술 소식은 진영 문제가 아니므로 쓰지 않는다.
 - 양쪽 자료가 같은 사건이나 같은 정책을 두고 의견을 냈으면 쟁점으로 쓴다. 근거나 강조하는 점이 서로 달라도 된다. 진보 쪽은 방송과 사설 가운데 어느 하나에만 있어도 된다.
-- 낱말만 같고 다른 사건이면 쓰지 않는다. 자료를 하나씩 견주어 보고, 같은 사건이 정말 하나도 없을 때만 issues를 빈 목록으로 둔다.
+- 먼저 leftTopics에 진보 쪽 자료의 번호와 다루는 사건을, rightTopics에 보수 쪽 자료의 번호와 다루는 사건을 빠짐없이 짧게 적는다. 방송은 쟁점마다 따로 적는다.
+- 그 두 목록에서 같은 사건, 같은 인물의 행동, 같은 정책, 같은 재판을 다룬 짝을 찾아 issues를 쓴다. 표현이나 강조점이 달라도 짝이다. 낱말만 같고 다른 사건이면 짝이 아니다.
+- 짝이 정말 하나도 없을 때만 issues를 빈 목록으로 둔다.
 - 일어난 일을 전하는 문장이 아니라 무엇이 옳고 그른지, 왜 그런지에 대한 의견을 쓴다.
 - 숫자를 쓸 때는 누가 무엇에 대해 낸 숫자인지 함께 쓴다. 자료에서 알 수 없으면 그 숫자를 쓰지 않는다.
 - 쟁점마다 양쪽 주장을 같은 개수(1~2개), 비슷한 길이로 쓴다. 모두 "~라고 주장했습니다" 형태로 쓴다.
 - leftSrc와 rightSrc에는 근거가 된 자료 번호를 적는다. 방송은 0번이다.
 아래 JSON 하나만 답한다.
-{"issues":[{"topic":"쟁점을 중립적으로 쓴 제목","left":["주장"],"leftSrc":[0],"right":["주장"],"rightSrc":[3]}]}
+{"leftTopics":["0 사건"],"rightTopics":["101 사건"],"issues":[{"topic":"쟁점을 중립적으로 쓴 제목","left":["주장"],"leftSrc":[0],"right":["주장"],"rightSrc":[3]}]}
 
 # 오늘의 인기 뉴스 (쟁점을 고를 때만 참고)
 """ + "".join(f"- {i['t']}\n" for i in [i for i in items if i["s"] != "ai"][:20])
     prompt += "# 진보 쪽 자료\n" + (f"0 | {SHOW} 방송 |\n{show['notes'][:6000]}\n" if show else "") + lines(left) + "# 보수 쪽 자료\n" + lines(right)
     schema = issues_schema(topic="s", left="s*", leftSrc="n*", right="s*", rightSrc="n*")
+    # Listing what each side wrote about first keeps the small model from giving up on finding pairs.
+    texts = {"type": "array", "items": {"type": "string"}}
+    schema = {**schema, "required": ["leftTopics", "rightTopics", "issues"], "properties": {"leftTopics": texts, "rightTopics": texts, **schema["properties"]}}
     for _ in range(2):
         answer = ask(key, prompt, state, month, "issues", schema)
         found = to_claims(answer, show, left, right)
@@ -538,6 +551,8 @@ def compare(key, items, state, month, now):
         print(f"AI: two sides {len(found)}, show {'yes' if show else 'no'}, {len(left)} left, {len(right)} right, ${state['spent'][month]:.3f} this month")
         if found:
             break
+    if not found and now - (state["brief"].get("sides") or {}).get("at", 0) < 20 * HOUR and (state["brief"]["sides"] or {}).get("claims"):
+        return
     d = datetime.fromtimestamp(show["at"], KST) if show and any(s["o"] == SHOW for c in found for s in c["ls"]) else None
     state["brief"]["sides"] = {"at": int(now), "claims": found, "show": f"{d.month}월 {d.day}일 방송과 신문 사설" if d else "진보 신문 사설과 보수 신문 사설"}
 
@@ -632,6 +647,8 @@ def main():
         except RuntimeError as e:
             note = str(e)
             print("AI:", note)
+    elif key and brief.get("compared") != COMPARE and state.get("spent", {}).get(month_of(now), 0) < monthly_cap():
+        try_compare(key, state, now)
     data = page_data(stories, state, note, now)
     if key:  # an estimate from the token counts Google reports, for this page's own calls only
         data["cost"] = {"month": month_of(now), "usd": round(state.get("spent", {}).get(month_of(now), 0), 3), "cap": monthly_cap()}
