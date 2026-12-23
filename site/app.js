@@ -128,17 +128,22 @@ function ago(at) {
   const m = Math.max(0, Math.round((Date.now() / 1000 - at) / 60));
   return m < 1 ? "방금" : m < 60 ? `${m}분 전` : m < 1440 ? `${Math.floor(m / 60)}시간 전` : `${Math.floor(m / 1440)}일 전`;
 }
+/** Numbers with their unit stand out, so a summary can be skimmed. */
+function marked(text) {
+  return text.split(/(\d[\d,.]*(?:\s?(?:%포인트|%p|%|조|억|만|천|원|달러|명|개|곳|건|년|개월|월|일|세|배|시간))*)/).map((s, i) => i % 2 ? el("strong", {}, s) : /^[가-힣]/.test(s) ? "\u2060" + s : s);
+}
+const from = names => names.length > 3 ? `${names.slice(0, 2).join(", ")} 외 ${names.length - 2}곳` : names.join(", ");
 function row(r) {
   const meta = [`${r.n}개 매체`, r.n > 1 && r.left + r.right ? `진보 ${r.left}, 보수 ${r.right}` : null, r.a ? ago(r.a) : null].filter(Boolean).join(", ");
   const more = el("div", { class: "more" });
   if (r.f) {
     const sure = r.f.filter(f => f.ok), one = r.f.filter(f => !f.ok);
-    if (sure.length) more.append(el("ul", { class: "facts" }, ...sure.map(f => el("li", {}, f.t + " ", el("small", {}, `(${f.from.join(", ")})`)))));
+    if (sure.length) more.append(el("ul", { class: "facts" }, ...sure.map(f => el("li", {}, ...marked(f.t), el("small", { title: f.from.join(", ") }, `${from(f.from)} 보도`)))));
     if (one.length) more.append(el("div", { class: "note" }, el("h4", {}, "한 매체만 전한 내용"), ...one.map(f => el("p", {}, `${f.t} (${f.from[0]})`))));
     if (r.d) more.append(el("div", { class: "note differ" }, el("h4", {}, "보도가 엇갈려요"), el("p", {}, r.d)));
     more.append(el("div", { class: "links" }, ...r.src.map(s => link(s.u, s.o))));
   } else more.append(el("div", { class: "arts" }, ...r.arts.map(a => link(a.u, el("b", {}, a.o), el("span", {}, a.t)))));
-  const d = el("details", {}, el("summary", {}, el("h3", {}, r.t), r.l ? el("p", { class: "lead" }, r.l) : null, el("p", { class: "meta" }, meta)), more);
+  const d = el("details", { class: r.f ? "sum" : "plain" }, el("summary", {}, el("h3", {}, r.t), r.l && r.f ? el("p", { class: "lead" }, r.l) : null, el("p", { class: "meta" }, meta)), more);
   d.dataset.key = r.t;
   return d;
 }
@@ -149,7 +154,8 @@ function news() {
   for (const id in FIRST) {
     const box = $(id).lastElementChild, open = new Set([...box.querySelectorAll("details[open]")].map(d => d.dataset.key));
     const rows = full.has(id) ? data[id] : data[id].slice(0, FIRST[id]);
-    box.replaceChildren(...rows.map(row));
+    const sums = rows.filter(r => r.f), plain = rows.filter(r => !r.f);
+    box.replaceChildren(...sums.map(row), ...(sums.length && plain.length ? [el("p", { class: "label" }, "아직 요약하지 않은 뉴스")] : []), ...plain.map(row));
     box.querySelectorAll("details").forEach(d => { d.open = open.has(d.dataset.key); });
     if (rows.length < data[id].length) {
       const b = el("button", { class: "rest", type: "button" }, `${data[id].length - rows.length}개 더 보기`);
@@ -177,6 +183,19 @@ async function load() {
   if (data && data.at !== shown) { shown = data.at; news(); }
   fresh(failed);
 }
+
+// ---- light or dark ----
+
+function paint(theme) {
+  document.documentElement.dataset.theme = theme;
+  $("theme").textContent = theme === "dark" ? "밝은 화면" : "어두운 화면";
+}
+paint(read("morning-theme") === "dark" ? "dark" : "light");
+$("theme").addEventListener("click", () => {
+  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  write("morning-theme", next);
+  paint(next);
+});
 
 // ---- settings window ----
 
