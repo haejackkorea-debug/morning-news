@@ -387,9 +387,16 @@ def to_items(answer, groups):
     return out
 
 
+def month_of(now):
+    return datetime.fromtimestamp(now, KST).strftime("%Y-%m")
+
+
+def monthly_cap():
+    return float(os.environ.get("MONTHLY_CAP_USD") or 5)
+
+
 def summarize(key, stories, state, now):
-    month = datetime.fromtimestamp(now, KST).strftime("%Y-%m")
-    cap = float(os.environ.get("MONTHLY_CAP_USD") or 5)
+    month, cap = month_of(now), monthly_cap()
     if state.get("spent", {}).get(month, 0) >= cap:
         raise RuntimeError(f"이번 달 한도 {cap:g}달러를 다 써서 AI 요약을 멈췄어요.")
     groups = choose(stories)
@@ -480,6 +487,8 @@ def main():
             note = str(e)
             print("AI:", note)
     data = page_data(stories, state, note, now)
+    if key:  # an estimate from the token counts Google reports, for this page's own calls only
+        data["cost"] = {"month": month_of(now), "usd": round(state.get("spent", {}).get(month_of(now), 0), 3), "cap": monthly_cap()}
     STATE.parent.mkdir(exist_ok=True)
     STATE.write_text(json.dumps(state, ensure_ascii=False))
     OUT.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")))

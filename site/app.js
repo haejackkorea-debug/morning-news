@@ -155,7 +155,7 @@ function news() {
     const box = $(id).lastElementChild, open = new Set([...box.querySelectorAll("details[open]")].map(d => d.dataset.key));
     const rows = full.has(id) ? data[id] : data[id].slice(0, FIRST[id]);
     const sums = rows.filter(r => r.f), plain = rows.filter(r => !r.f);
-    box.replaceChildren(...sums.map(row), ...(sums.length && plain.length ? [el("p", { class: "label" }, "아직 요약하지 않은 뉴스")] : []), ...plain.map(row));
+    box.replaceChildren(...sums.map(row), ...(sums.length && plain.length ? [el("p", { class: "label" }, "제목만 있는 뉴스")] : []), ...plain.map(row));
     box.querySelectorAll("details").forEach(d => { d.open = open.has(d.dataset.key); });
     if (rows.length < data[id].length) {
       const b = el("button", { class: "rest", type: "button" }, `${data[id].length - rows.length}개 더 보기`);
@@ -164,6 +164,16 @@ function news() {
     }
     $(id).hidden = !data[id].length;
   }
+}
+function cost() {
+  const c = data?.cost;
+  $("cost").hidden = !c;
+  if (!c) return;
+  $("cost-label").textContent = `${+c.month.slice(5)}월 AI 요금 추정`;
+  $("cost-usd").textContent = `약 ${c.usd.toFixed(2)}달러`;
+  $("cost-bar").max = c.cap;
+  $("cost-bar").value = c.usd;
+  $("cost-cap").textContent = `이 페이지가 쓴 양으로 계산했어요. ${c.cap}달러가 되면 요약을 멈춰요.`;
 }
 function fresh(failed) {
   const f = $("fresh");
@@ -180,7 +190,7 @@ async function load() {
     if (!r.ok) throw new Error(r.status);
     data = await r.json();
   } catch { failed = true; }
-  if (data && data.at !== shown) { shown = data.at; news(); }
+  if (data && data.at !== shown) { shown = data.at; news(); cost(); }
   fresh(failed);
 }
 
