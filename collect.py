@@ -281,12 +281,17 @@ PROMPT = """너는 여러 매체의 기사를 비교해 확인된 사실만 추�
 - facts에는 사실을 2~4개 쓰고, 각 사실이 적힌 기사 번호를 src에 모두 적는다. 기사에 없는 사실은 쓰지 않는다.
 - 매체끼리 숫자나 설명이 서로 다르면 differ에 어느 매체가 어떻게 다르게 전했는지 쓴다. 없으면 빈 문자열로 둔다.
 - section: must(지금 꼭 알아야 할 속보나 큰 사건, 최대 6개), top(많이 다뤄진 주요 뉴스), ai(IT와 AI 소식, AI 우선).
-- 중요한 순서로 늘어놓는다. 여러 매체가 다룬 묶음은 빠뜨리지 않는다. 억지로 개수를 채우지 않는다.
+%s
 아래 JSON 하나만 답한다.
 {"items":[{"groups":[1],"section":"must","title":"중립적인 제목, 30자 안팎","line":"한 줄 요약, 50자 안팎","facts":[{"text":"사실","src":[1,2]}],"differ":""}]}
 
 기사 자료 (번호 | 매체 | 제목 | 앞부분):
 """
+
+RANKED = "- 중요한 순서로 늘어놓는다. 여러 매체가 다룬 묶음은 빠뜨리지 않는다. 억지로 개수를 채우지 않는다."
+EVERY = "- 연예, 스포츠, 광고가 아니면 묶음을 하나도 빠뜨리지 않고 모두 쓴다."
+BATCH, REST = 12, 36
+BRIEF = 2  # raise this to have the summary rewritten at the next run
 
 
 def slot_due(last, now):
@@ -297,9 +302,12 @@ def slot_due(last, now):
 
 def choose(stories):
     main = [s for s in stories if not s.tech and (len(s.outlets) > 1 or s.breaking)][:32]
-    tech = [s for s in stories if s.tech][:16]
+    return number(main + [s for s in stories if s.tech][:16])
+
+
+def number(stories):
     groups, n = [], 0
-    for s in main + tech:
+    for s in stories:
         lanes = defaultdict(list)
         for a in by_outlet(s.arts):
             lanes[a["l"]].append(a)
@@ -387,13 +395,35 @@ def summarize(key, stories, state, now):
     groups = choose(stories)
     if not groups:
         return
-    prompt = PROMPT
-    for i, (_, g) in enumerate(groups, 1):
-        prompt += f"## 묶음 {i}\n" + "".join(f"{n} | {a['o']} | {a['t']} | {a['d'][:260]}\n" for n, a in g.items())
-    items = to_items(ask(key, prompt, state, month), groups)
+    items = to_items(ask(key, prompt_for(groups, RANKED), state, month), groups)
     if not items:
         raise RuntimeError("AI가 요약을 만들지 못했어요.")
-    state["brief"] = {"at": int(now), "items": items}
+    print("AI: first answer", len(items), "of", len(groups))
+    # The first answer tends to hold only a handful, so what it left out is asked for again in small batches.
+    seen = {u for i in items for u in i["all"]}
+    rest = [s for s, _ in groups if not any(a["u"] in seen for a in s.arts)][:REST]
+    for k in range(0, len(rest), BATCH):
+        if state["spent"][month] >= cap:
+            break
+        part = number(rest[k:k + BATCH])
+        try:
+            more = to_items(ask(key, prompt_for(part, EVERY), state, month), part)
+        except RuntimeError as e:
+            print("AI: batch failed,", e)
+            continue
+        print("AI: batch", len(more), "of", len(part))
+        section = {a["u"]: s.section for s, _ in part for a in s.arts}
+        for i in more:
+            i["s"] = section[i["all"][0]]
+        items += more
+    print(f"AI: ${state['spent'][month]:.3f} this month")
+    state["brief"] = {"v": BRIEF, "at": int(now), "items": items}
+
+
+def prompt_for(groups, rule):
+    return PROMPT.replace("%s", rule, 1) + "".join(
+        f"## 묶음 {i}\n" + "".join(f"{n} | {a['o']} | {a['t']} | {a['d'][:260]}\n" for n, a in g.items())
+        for i, (_, g) in enumerate(groups, 1))
 
 
 # ---- output ----
@@ -442,7 +472,8 @@ def main():
     state["articles"] = arts
     stories = sorted((Story(g) for g in group(arts)), key=lambda s: -s.score(now))
     note, key = None, os.environ.get("GEMINI_API_KEY", "").strip()
-    if key and slot_due((state.get("brief") or {}).get("at", 0), now):
+    brief = state.get("brief") or {}
+    if key and (brief.get("v") != BRIEF or slot_due(brief.get("at", 0), now)):
         try:
             summarize(key, stories, state, now)
         except RuntimeError as e:

@@ -170,7 +170,7 @@ function fresh(failed) {
 async function load() {
   let failed = false;
   try {
-    const r = await fetch("data.json", { cache: "no-cache" });
+    const r = await fetch(`data.json?${Math.floor(Date.now() / 60e3)}`, { cache: "no-cache" });
     if (!r.ok) throw new Error(r.status);
     data = await r.json();
   } catch { failed = true; }

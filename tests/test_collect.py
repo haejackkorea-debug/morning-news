@@ -64,6 +64,24 @@ class Brief(unittest.TestCase):
         self.assertEqual(len(items), 1)
         self.assertEqual([(f["t"], f["ok"]) for f in items[0]["f"]], [("두 곳", True), ("한 곳", False)])
 
+    def test_left_out_stories_are_asked_again(self):
+        stories = [c.Story([art("가", f"소식 {i}"), art("나", f"소식 {i}")]) for i in range(20)]
+        asked = []
+
+        def ask(key, prompt, state, month):
+            asked.append(prompt)
+            state["spent"] = {month: .01}
+            n = 1 if len(asked) == 1 else prompt.count("## 묶음")
+            return [{"groups": [g], "title": "제목", "facts": [{"text": "사실", "src": [g * 2]}]} for g in range(1, n + 1)]
+        real, c.ask = c.ask, ask
+        try:
+            state = {}
+            c.summarize("k", stories, state, NOW)
+        finally:
+            c.ask = real
+        self.assertEqual(len(asked), 3)
+        self.assertEqual(len(state["brief"]["items"]), 20)
+
     def test_slots(self):
         at = lambda h: datetime(2026, 12, 23, h, 20, tzinfo=c.KST).timestamp()
         self.assertTrue(c.slot_due(at(4), at(5)))
