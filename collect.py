@@ -63,6 +63,13 @@ OUTLETS = [
     ("AI타임스", "IT", "https://www.aitimes.com/rss/allArticle.xml", "aitimes.com"),
     (TOP, "OTHER", "https://news.google.com/rss?hl=ko&gl=KR&ceid=KR:ko", None),
 ]
+EDITORIALS = [
+    ("조선일보", "RIGHT", "https://www.chosun.com/arc/outboundfeeds/rss/category/opinion/?outputType=xml", None),
+    ("동아일보", "RIGHT", "https://rss.donga.com/editorials.xml", None),
+    ("중앙일보", "RIGHT", google("사설 site:joongang.co.kr when:2d"), None),
+    ("한겨레", "LEFT", google("사설 site:hani.co.kr when:2d"), None),
+    ("경향신문", "LEFT", "https://www.khan.co.kr/rss/rssdata/opinion_news.xml", None),
+]
 LEAN = {o[0]: o[1] for o in OUTLETS}
 
 BREAK = re.compile(r"[\[(<【]\s*(\d보|속보|긴급|.{0,4}속보)\s*[\])>】]")
@@ -128,7 +135,7 @@ def when(s):
     return None
 
 
-def parse_feed(name, lean, raw, now):
+def parse_feed(name, lean, raw, now, editorial=False):
     out = []
     # Regular expressions rather than an XML parser: several of these feeds are not well-formed.
     for m in re.finditer(r"<(item|entry)\b[^>]*>(.*?)</\1>", decode(raw), re.S | re.I):
@@ -141,7 +148,7 @@ def parse_feed(name, lean, raw, now):
         if not re.match(r"https?://", link):
             continue
         at = when(field(b, "pubDate", "dc:date", "published", "updated")) or now
-        if at < now - KEEP or at > now + HOUR:
+        if at < now - KEEP * (2 if editorial else 1) or at > now + HOUR:
             continue
         who, side = name, lean
         via_google = "news.google.com" in link
@@ -153,9 +160,12 @@ def parse_feed(name, lean, raw, now):
                     continue
                 who, side = src, LEAN.get(src, "OTHER")
         cats = " ".join(clean(c) for c in re.findall(r"<category\b[^>]*>(.*?)</category>", b, re.S | re.I))
-        if len(title) < 6 or SKIP_TITLE.search(title) or SKIP_LINK.search(link) or SKIP_CAT.search(cats):
+        if editorial:
+            if "사설" not in title + cats:
+                continue
+        elif len(title) < 6 or SKIP_TITLE.search(title) or SKIP_LINK.search(link) or SKIP_CAT.search(cats):
             continue
-        text = "" if via_google else clean(field(b, "description", "content:encoded", "summary"))[:320]
+        text = "" if via_google else clean(field(b, "description", "content:encoded", "summary"))[:700 if editorial else 320]
         out.append({"o": who, "l": side, "t": title, "d": text, "u": link, "a": int(at)})
     return out
 
@@ -291,7 +301,7 @@ PROMPT = """너는 여러 매체의 기사를 비교해 확인된 사실만 추�
 RANKED = "- 중요한 순서로 늘어놓는다. 여러 매체가 다룬 묶음은 빠뜨리지 않는다. 억지로 개수를 채우지 않는다."
 EVERY = "- 연예, 스포츠, 광고가 아니면 묶음을 하나도 빠뜨리지 않고 모두 쓴다."
 BATCH, REST = 12, 36
-BRIEF = 2  # raise this to have the summary rewritten at the next run
+BRIEF = 3  # raise this to have the summary rewritten at the next run
 
 
 def slot_due(last, now):
@@ -321,14 +331,15 @@ def number(stories):
     return groups
 
 
-def ask(key, prompt, state, month):
+def ask(key, parts, state, month, name="items", schema=FACTS, low=False, timeout=240):
     """One Gemini call. Models that refuse a fixed shape are asked for plain JSON instead."""
-    tries, cfgs = 0, [{"responseFormat": {"text": {"mimeType": "application/json", "schema": FACTS}}}, {"responseMimeType": "application/json"}, {}]
+    tries, cfgs = 0, [{"responseFormat": {"text": {"mimeType": "application/json", "schema": schema}}}, {"responseMimeType": "application/json"}, {}]
     while True:
-        body = json.dumps({"contents": [{"role": "user", "parts": [{"text": prompt}]}], "generationConfig": cfgs[0]}).encode()
+        cfg = {**cfgs[0], **({"mediaResolution": "MEDIA_RESOLUTION_LOW"} if low else {})}
+        body = json.dumps({"contents": [{"role": "user", "parts": [{"text": parts}] if isinstance(parts, str) else parts}], "generationConfig": cfg}).encode()
         try:
             raw = fetch(f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent",
-                        {"x-goog-api-key": key, "Content-Type": "application/json"}, body, 240)
+                        {"x-goog-api-key": key, "Content-Type": "application/json"}, body, timeout)
             break
         except urllib.error.HTTPError as e:
             said = e.read(2000).decode("utf-8", "replace")
@@ -351,7 +362,7 @@ def ask(key, prompt, state, month):
     text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
     try:
         got = json.loads(text[text.index("{"):text.rindex("}") + 1])
-        return got["items"]
+        return got[name]
     except (ValueError, KeyError):
         raise RuntimeError("AI가 답을 제대로 만들지 못했어요.") from None
 
@@ -424,7 +435,125 @@ def summarize(key, stories, state, now):
             i["s"] = section[i["all"][0]]
         items += more
     print(f"AI: ${state['spent'][month]:.3f} this month")
-    state["brief"] = {"v": BRIEF, "at": int(now), "items": items}
+    old = state.get("brief") or {}
+    state["brief"] = {"v": BRIEF, "at": int(now), "items": items, "sides": old.get("sides")}
+    try:
+        compare(key, items, state, month, now)
+    except RuntimeError as e:
+        print("AI: two sides failed,", e)  # the earlier comparison stays
+
+
+# ---- the two-sided part: claims, kept apart from the facts ----
+
+SHOW = "김어준의 뉴스공장"
+CHANNEL = "https://www.youtube.com/feeds/videos.xml?channel_id=UCAAvO0ehWox1bbym3rXKBZw"
+RULES = PROMPT[PROMPT.index("규칙:"):PROMPT.index("- 연예, 스포츠")]
+
+
+def issues_schema(**fields):
+    kinds = {"s": {"type": "string"}, "s*": {"type": "array", "items": {"type": "string"}}, "n*": {"type": "array", "items": {"type": "integer"}}}
+    return {"type": "object", "required": ["issues"], "properties": {"issues": {"type": "array", "items": {
+        "type": "object", "required": list(fields), "properties": {k: kinds[v] for k, v in fields.items()}}}}}
+
+
+def strings(x):
+    return [s.strip() for s in ([x] if isinstance(x, str) else x if isinstance(x, list) else []) if isinstance(s, str) and s.strip()]
+
+
+def shows(xml, now):
+    """The newest full broadcasts, newest first. Today's is left out until 10:00, while it may be on the air."""
+    out, d = [], datetime.fromtimestamp(now, KST)
+    for b in re.findall(r"<entry>(.*?)</entry>", xml, re.S):
+        title, at, vid = clean(field(b, "title")), when(field(b, "published")) or 0, clean(field(b, "yt:videoId"))
+        if not re.fullmatch(r"[\w-]{5,20}", vid) or at < now - 4 * KEEP or re.search(r"shorts|쇼츠|예고|하이라이트|다시보기 모음", title, re.I):
+            continue
+        if not re.search(r"뉴스공장|겸손은 ?힘들다", title) or (d.hour < 10 and datetime.fromtimestamp(at, KST).date() == d.date()):
+            continue
+        out.append({"id": vid, "at": at, "u": "https://www.youtube.com/watch?v=" + vid})
+    return sorted(out, key=lambda v: -v["at"])
+
+
+def listen(key, state, month, now):
+    """What was claimed in the newest broadcast the AI can hear. Each one is summarised once and kept."""
+    try:
+        found = shows(fetch(CHANNEL).decode("utf-8", "replace"), now)[:2]
+    except OSError as e:
+        print("show list failed,", e)
+        found = []
+    kept = state.get("show") or {}
+    for v in found:
+        if kept.get("id") == v["id"]:
+            return kept
+        if v["id"] in state.get("deaf", []):
+            continue
+        try:
+            got = ask(key, [
+                {"fileData": {"fileUri": v["u"]}, "videoMetadata": {"fps": 0.1}},
+                {"text": "이 시사 방송에서 나온 정치·사회·경제 쟁점과 출연자의 주장을 정리한다.\n" + RULES +
+                 '- 방송에서 실제로 한 말만 적고, 말한 사람을 밝힌다. 주장은 사실로 단정하지 말고 "~라고 주장했습니다"로 쓴다.\n'
+                 '- 쟁점 3~5개, 쟁점마다 주장 2~3개.\n아래 JSON 하나만 답한다.\n{"issues":[{"topic":"쟁점","claims":["누가 무엇이라고 주장했습니다"]}]}'},
+            ], state, month, "issues", issues_schema(topic="s", claims="s*"), low=True, timeout=420)
+        except RuntimeError as e:
+            print("show", v["id"], "failed,", e)
+            got = []
+        notes = "\n".join(f"■ {o.get('topic', '')}\n" + "\n".join("- " + c for c in strings(o.get("claims"))) for o in got if isinstance(o, dict) and strings(o.get("claims")))
+        print(f"AI: show {v['id']}, {len(notes)} letters, ${state['spent'].get(month, 0):.3f} this month")
+        if notes:
+            state["show"] = {**v, "notes": notes}
+            return state["show"]
+        state["deaf"] = (state.get("deaf", []) + [v["id"]])[-5:]  # do not pay for the same failure again
+    return kept if kept.get("at", 0) > now - 4 * KEEP else None
+
+
+def compare(key, items, state, month, now):
+    show = listen(key, state, month, now) if state["spent"][month] < monthly_cap() else None
+    eds = [a for a in state.get("editorials", []) if not TECH.search(a["t"])]
+    left = dict(enumerate([a for a in eds if a["l"] == "LEFT"][:9], 1))
+    right = dict(enumerate([a for a in eds if a["l"] == "RIGHT"][:9], 101))
+    if not right or not (left or show):
+        print(f"two sides: too little to compare, {len(left)} left, {len(right)} right")
+        return
+    lines = lambda part: "".join(f"{n} | {a['o']} 사설 | {a['t']} | {a['d']}\n" for n, a in part.items())
+    prompt = "너는 진보 쪽과 보수 쪽의 주장을 나란히 옮겨 적는 편집자다. 어느 쪽이 옳은지 판단하지 않는다.\n" + RULES + """- 정치·사회·경제에서 양쪽 의견이 갈리는 쟁점만 최대 3개 고른다. 아래 "오늘의 인기 뉴스"와 관련된 쟁점을 먼저 고른다.
+- 방송(0번)이 다룬 사건을 보수 쪽 자료도 다뤘으면 그 쟁점을 맨 앞에 쓴다.
+- IT, AI, 과학 기술 소식은 진영 문제가 아니므로 쓰지 않는다.
+- 양쪽 자료가 같은 사건이나 같은 정책을 두고 의견을 냈으면 쟁점으로 쓴다. 근거나 강조하는 점이 서로 달라도 된다. 진보 쪽은 방송과 사설 가운데 어느 하나에만 있어도 된다.
+- 낱말만 같고 다른 사건이면 쓰지 않는다. 자료를 하나씩 견주어 보고, 같은 사건이 정말 하나도 없을 때만 issues를 빈 목록으로 둔다.
+- 일어난 일을 전하는 문장이 아니라 무엇이 옳고 그른지, 왜 그런지에 대한 의견을 쓴다.
+- 숫자를 쓸 때는 누가 무엇에 대해 낸 숫자인지 함께 쓴다. 자료에서 알 수 없으면 그 숫자를 쓰지 않는다.
+- 쟁점마다 양쪽 주장을 같은 개수(1~2개), 비슷한 길이로 쓴다. 모두 "~라고 주장했습니다" 형태로 쓴다.
+- leftSrc와 rightSrc에는 근거가 된 자료 번호를 적는다. 방송은 0번이다.
+아래 JSON 하나만 답한다.
+{"issues":[{"topic":"쟁점을 중립적으로 쓴 제목","left":["주장"],"leftSrc":[0],"right":["주장"],"rightSrc":[3]}]}
+
+# 오늘의 인기 뉴스 (쟁점을 고를 때만 참고)
+""" + "".join(f"- {i['t']}\n" for i in [i for i in items if i["s"] != "ai"][:20])
+    prompt += "# 진보 쪽 자료\n" + (f"0 | {SHOW} 방송 |\n{show['notes'][:6000]}\n" if show else "") + lines(left) + "# 보수 쪽 자료\n" + lines(right)
+    schema = issues_schema(topic="s", left="s*", leftSrc="n*", right="s*", rightSrc="n*")
+    for _ in range(2):
+        found = to_claims(ask(key, prompt, state, month, "issues", schema), show, left, right)
+        print(f"AI: two sides {len(found)}, show {'yes' if show else 'no'}, {len(left)} left, {len(right)} right, ${state['spent'][month]:.3f} this month")
+        if found:
+            break
+    d = datetime.fromtimestamp(show["at"], KST) if show and any(s["o"] == SHOW for c in found for s in c["ls"]) else None
+    state["brief"]["sides"] = {"at": int(now), "claims": found, "show": f"{d.month}월 {d.day}일 방송과 신문 사설" if d else "진보 신문 사설과 보수 신문 사설"}
+
+
+def to_claims(answer, show, left, right):
+    out = []
+    for o in answer if isinstance(answer, list) else []:
+        if not isinstance(o, dict):
+            continue
+        l, r, topic = strings(o.get("left")), strings(o.get("right")), str(o.get("topic", "")).strip()
+        n = min(len(l), len(r), 2)  # neither side may take more room than the other
+
+        def cited(ids, part):
+            ids = dict.fromkeys(i for i in ids or [] if isinstance(i, int))
+            return [{"o": SHOW, "u": show["u"]} if i == 0 else {"o": part[i]["o"] + " 사설", "u": part[i]["u"]} for i in ids if i in part or (i == 0 and show and part is left)]
+        ls, rs = cited(o.get("leftSrc"), left), cited(o.get("rightSrc"), right)
+        if n and ls and rs and topic and not TECH.search(topic):
+            out.append({"t": topic, "l": l[:n], "r": r[:n], "ls": ls, "rs": rs})
+    return out[:3]
 
 
 def prompt_for(groups, rule):
@@ -448,6 +577,10 @@ def page_data(stories, state, note, now):
             rows.append({"t": s.lead["t"], "l": s.lead["d"][:160], "a": s.newest, "n": len(s.outlets), "left": s.count("LEFT"), "right": s.count("RIGHT"),
                          "arts": [{"o": a["o"], "t": a["t"], "u": a["u"]} for a in arts[:8]]})
         data[sec] = rows
+    sides = brief.get("sides") or {}
+    data["sides"] = {"show": sides["show"], "claims": sides["claims"]} if now - sides.get("at", 0) < 30 * HOUR else None
+    data["editorials"] = [{"o": a["o"], "l": a["l"], "t": re.sub(r"\s*\[?사설\]?\s*", " ", a["t"]).strip(), "u": a["u"]}
+                          for side in ("LEFT", "RIGHT") for a in [a for a in state.get("editorials", []) if a["l"] == side][:6]]
     return data
 
 
@@ -465,6 +598,16 @@ def main():
                 fresh += got
             except Exception as e:
                 print(f"{o[0]}: failed, {e}")
+        extra = [pool.submit(lambda o: parse_feed(*o[:2], fetch(o[2]), now, True), o) for o in EDITORIALS]
+        eds = {a["u"]: a for a in state.get("editorials", []) if a["a"] > now - 2 * KEEP}
+        for o, job in zip(EDITORIALS, extra):
+            try:
+                got = job.result()
+                print(f"{o[0]} 사설: {len(got)}")
+                eds.update((a["u"], a) for a in got)
+            except Exception as e:
+                print(f"{o[0]} 사설: failed, {e}")
+        state["editorials"] = sorted({(a["o"], a["t"]): a for a in eds.values()}.values(), key=lambda a: -a["a"])
     if fresh:
         state["at"], state["ok"] = int(now), ok
     elif "at" not in state:

@@ -68,19 +68,37 @@ class Brief(unittest.TestCase):
         stories = [c.Story([art("가", f"소식 {i}"), art("나", f"소식 {i}")]) for i in range(20)]
         asked = []
 
-        def ask(key, prompt, state, month):
+        def ask(key, prompt, state, month, *rest, **more):
             asked.append(prompt)
             state["spent"] = {month: .01}
             n = 1 if len(asked) == 1 else prompt.count("## 묶음")
             return [{"groups": [g], "title": "제목", "facts": [{"text": "사실", "src": [g * 2]}]} for g in range(1, n + 1)]
-        real, c.ask = c.ask, ask
+        real, c.ask, compare, c.compare = c.ask, ask, c.compare, lambda *a: None
         try:
             state = {}
             c.summarize("k", stories, state, NOW)
         finally:
-            c.ask = real
+            c.ask, c.compare = real, compare
         self.assertEqual(len(asked), 3)
         self.assertEqual(len(state["brief"]["items"]), 20)
+
+    def test_claims_are_balanced_and_sourced(self):
+        left, right = {1: art("가", "[사설] 하나", "LEFT")}, {101: art("나", "[사설] 둘", "RIGHT")}
+        show = {"u": "https://www.youtube.com/watch?v=abcdef"}
+        got = c.to_claims([
+            {"topic": "쟁점", "left": ["a", "b"], "leftSrc": [0, 1], "right": ["c"], "rightSrc": [0, 101]},
+            {"topic": "근거 없음", "left": ["a"], "leftSrc": [9], "right": ["c"], "rightSrc": [101]}], show, left, right)
+        self.assertEqual(len(got), 1)
+        self.assertEqual((got[0]["l"], got[0]["r"]), (["a"], ["c"]))
+        self.assertEqual([s["o"] for s in got[0]["ls"]], [c.SHOW, "가 사설"])
+        self.assertEqual([s["o"] for s in got[0]["rs"]], ["나 사설"])
+
+    def test_todays_show_waits_until_ten(self):
+        at = lambda h: datetime(2026, 12, 23, h, tzinfo=c.KST).timestamp()
+        xml = "".join(f"<entry><yt:videoId>{i}</yt:videoId><title>{t}</title><published>{p}</published></entry>" for i, t, p in (
+            ("today1", "뉴스공장 12월 23일", "2026-12-23T07:05:00+09:00"), ("yester", "뉴스공장 12월 22일", "2026-12-22T07:05:00+09:00"), ("short1", "뉴스공장 쇼츠", "2026-12-22T09:00:00+09:00")))
+        self.assertEqual([v["id"] for v in c.shows(xml, at(5))], ["yester"])
+        self.assertEqual([v["id"] for v in c.shows(xml, at(12))], ["today1", "yester"])
 
     def test_slots(self):
         at = lambda h: datetime(2026, 12, 23, h, 20, tzinfo=c.KST).timestamp()

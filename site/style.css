@@ -90,6 +90,15 @@ main section > h2 { color: var(--tone) }
 .facts small { display: block; margin-top: 2px; color: var(--dim); font-size: 14px }
 .plain > summary { padding-block: 13px }
 .plain h3, #must .plain h3, #ai .plain h3 { font-size: 16px; font-weight: 700 }
+#sides { --tone: var(--ink) }
+#sides > .dim { margin-top: 4px }
+.claim { padding: 20px 24px }
+.claim + .claim { border-top: 1px solid var(--line) }
+.claim h3 { font-size: 18px; font-weight: 800; line-height: 1.42 }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 12px }
+.pair .note { display: flex; flex-direction: column; gap: 10px }
+.pair .note h4 { margin: 0 }
+.pair .links { margin-top: auto }
 .label { padding: 14px 24px 10px; background: var(--ground); color: var(--dim); font-size: 14px; font-weight: 700 }
 #ai .label { padding-inline: 20px }
 .note { background: var(--ground); border-radius: 16px; padding: 14px 18px }
@@ -122,5 +131,6 @@ dialog .main { background: #2459d6; color: #fff }
 .end { justify-content: flex-end; margin-top: 26px }
 
 @media (max-width: 1240px) { .cols { grid-template-columns: minmax(0, 1fr); gap: 32px } }
+@media (max-width: 640px) { .pair { grid-template-columns: 1fr } }
 @media (max-width: 860px) { body { grid-template-columns: minmax(0, 1fr); padding: 16px } aside { position: static } summary { padding: 16px 18px } .more { padding: 10px 18px 18px } .arts a { grid-template-columns: 1fr; gap: 0 } }
 @media (min-width: 861px) and (max-height: 860px) { aside { max-height: calc(100vh - 56px); overflow-y: auto; scrollbar-width: thin } }

@@ -165,6 +165,15 @@ function news() {
     $(id).hidden = !data[id].length;
   }
 }
+function sides() {
+  const s = data.sides, claims = s?.claims ?? [];
+  $("sides").hidden = !claims.length;
+  if (!claims.length) return;
+  $("sides-note").textContent = `${s.show}에서 나온 주장이에요. 사실로 확인된 내용이 아니에요.`;
+  const side = (name, list, src) => el("div", { class: "note" }, el("h4", {}, name), ...list.map(t => el("p", {}, t)), el("div", { class: "links" }, ...src.map(x => link(x.u, x.o))));
+  $("sides").lastElementChild.replaceChildren(...claims.map(c => el("div", { class: "claim" }, el("h3", {}, c.t),
+    el("div", { class: "pair" }, side("진보 쪽 주장", c.l, c.ls), side("보수 쪽 주장", c.r, c.rs)))));
+}
 function cost() {
   const c = data?.cost;
   $("cost").hidden = !c;
@@ -190,7 +199,7 @@ async function load() {
     if (!r.ok) throw new Error(r.status);
     data = await r.json();
   } catch { failed = true; }
-  if (data && data.at !== shown) { shown = data.at; news(); cost(); }
+  if (data && data.at !== shown) { shown = data.at; news(); sides(); cost(); }
   fresh(failed);
 }
 
