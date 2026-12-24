@@ -9,6 +9,7 @@ import math
 import os
 import re
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -271,7 +272,6 @@ def by_outlet(arts):
 # ---- AI summary ----
 
 MODEL, IN_USD, OUT_USD = "gemini-3.5-flash-lite", .30, 2.50  # dollars per million tokens
-SLOTS = (5, 12, 16)  # Korean hours after which a new summary is due
 FACTS = {
     "type": "object", "required": ["items"], "properties": {"items": {"type": "array", "items": {
         "type": "object", "required": ["groups", "section", "title", "line", "facts", "differ"], "properties": {
@@ -300,14 +300,6 @@ PROMPT = """너는 여러 매체의 기사를 비교해 확인된 사실만 추�
 
 EVERY = "- 연예, 스포츠, 광고가 아니면 묶음을 하나도 빠뜨리지 않고 모두 쓴다."
 BATCH = 12
-COMPARE = 1  # the same for the two-sided part alone
-BRIEF = 4  # raise this to have the summary rewritten at the next run
-
-
-def slot_due(last, now):
-    d = datetime.fromtimestamp(now, KST)
-    starts = [(d - timedelta(days=k)).replace(hour=h, minute=0, second=0, microsecond=0) for k in (0, 1) for h in SLOTS]
-    return last < max(s for s in starts if s <= d).timestamp()
 
 
 def choose(stories):
@@ -329,6 +321,9 @@ def number(stories):
             g[n] = a
         groups.append((s, g))
     return groups
+
+
+SPENDING = threading.Lock()
 
 
 def ask(key, parts, state, month, name="items", schema=FACTS, low=False, timeout=240):
@@ -357,7 +352,8 @@ def ask(key, parts, state, month, name="items", schema=FACTS, low=False, timeout
     j = json.loads(raw)
     use = j.get("usageMetadata", {})
     cost = (use.get("promptTokenCount", 0) * IN_USD + (use.get("candidatesTokenCount", 0) + use.get("thoughtsTokenCount", 0)) * OUT_USD) / 1e6
-    state["spent"] = {month: state.get("spent", {}).get(month, 0) + cost}
+    with SPENDING:
+        state["spent"] = {month: state.get("spent", {}).get(month, 0) + cost}
     parts = ((j.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
     text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
     try:
@@ -419,12 +415,12 @@ def summarize(key, stories, state, now):
     # The first batch holds the biggest stories, and there the AI also decides which ones belong at the very top.
     items, problem = [], None
     stories = [s for s, _ in groups]
-    for k in range(0, len(stories), BATCH):
-        if k and state.get("spent", {}).get(month, 0) >= cap:
-            break
-        part = number(stories[k:k + BATCH])
+    parts = [(k, number(stories[k:k + BATCH])) for k in range(0, len(stories), BATCH)]
+    with ThreadPoolExecutor(4) as pool:  # side by side, because someone is waiting for the answer
+        jobs = [pool.submit(ask, key, prompt_for(part, EVERY), state, month) for _, part in parts]
+    for (k, part), job in zip(parts, jobs):
         try:
-            more = to_items(ask(key, prompt_for(part, EVERY), state, month), part)
+            more = to_items(job.result(), part)
         except RuntimeError as e:
             print("AI: batch failed,", e)
             problem = problem or e
@@ -439,16 +435,14 @@ def summarize(key, stories, state, now):
         raise problem or RuntimeError("AI가 요약을 만들지 못했어요.")
     print(f"AI: ${state['spent'][month]:.3f} this month")
     old = state.get("brief") or {}
-    state["brief"] = {"v": BRIEF, "at": int(now), "items": items, "sides": old.get("sides")}
-    try_compare(key, state, now)
+    state["brief"] = {"at": int(now), "items": items, "sides": old.get("sides")}
 
 
-def try_compare(key, state, now):
-    state["brief"]["compared"] = COMPARE
-    try:
-        compare(key, state["brief"]["items"], state, month_of(now), now)
-    except RuntimeError as e:
-        print("AI: two sides failed,", e)  # the earlier comparison stays
+def two_sides(key, state, now):
+    month, cap = month_of(now), monthly_cap()
+    if state.get("spent", {}).get(month, 0) >= cap:
+        raise RuntimeError(f"이번 달 한도 {cap:g}달러를 다 써서 AI 비교를 멈췄어요.")
+    compare(key, state.setdefault("brief", {}).get("items", []), state, month, now)
 
 
 # ---- the two-sided part: claims, kept apart from the facts ----
@@ -586,7 +580,7 @@ def page_data(stories, state, note, now):
     brief = state.get("brief") or {}
     items = brief.get("items", []) if now - brief.get("at", 0) < 20 * HOUR else []
     seen = {u for i in items for u in i["all"]}
-    data = {"at": state["at"], "aiAt": brief.get("at") if items else None, "note": note, "outlets": state.get("ok", 0)}
+    data = {"at": state["at"], "aiAt": brief.get("at") if items else None, "ran": state.get("ran", 0), "note": note, "outlets": state.get("ok", 0)}
     for sec in ("must", "top", "ai"):
         rows = [{k: v for k, v in i.items() if k not in ("s", "all")} for i in items if i["s"] == sec]
         plain = [s for s in stories if s.section == sec and (sec != "top" or len(s.outlets) > 1) and not any(a["u"] in seen for a in s.arts)]
@@ -640,15 +634,17 @@ def main():
     state["articles"] = arts
     stories = sorted((Story(g) for g in group(arts)), key=lambda s: -s.score(now))
     note, key = None, os.environ.get("GEMINI_API_KEY", "").strip()
-    brief = state.get("brief") or {}
-    if key and (brief.get("v") != BRIEF or slot_due(brief.get("at", 0), now)):
+    # The AI costs money, so it works only when someone pressed a button; the hourly runs leave this empty.
+    task = os.environ.get("AI_TASK", "")
+    if task in ("news", "sides"):
         try:
-            summarize(key, stories, state, now)
+            if not key:
+                raise RuntimeError("구글 키가 없어요.")
+            summarize(key, stories, state, now) if task == "news" else two_sides(key, state, now)
         except RuntimeError as e:
             note = str(e)
             print("AI:", note)
-    elif key and brief.get("compared") != COMPARE and state.get("spent", {}).get(month_of(now), 0) < monthly_cap():
-        try_compare(key, state, now)
+        state["ran"] = int(now)  # tells the waiting phone or PC that its request is done, also when it failed
     data = page_data(stories, state, note, now)
     if key:  # an estimate from the token counts Google reports, for this page's own calls only
         data["cost"] = {"month": month_of(now), "usd": round(state.get("spent", {}).get(month_of(now), 0), 3), "cap": monthly_cap()}

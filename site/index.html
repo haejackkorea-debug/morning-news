@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; manifest-src 'self'; connect-src 'self' https://api.open-meteo.com https://geocoding-api.open-meteo.com; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; manifest-src 'self'; connect-src 'self' https://api.github.com https://api.open-meteo.com https://geocoding-api.open-meteo.com; base-uri 'none'; form-action 'none'">
 <title>아침 뉴스</title>
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="manifest" href="app.webmanifest">
@@ -36,16 +36,30 @@
   <header>
     <h1>뉴스</h1>
     <p id="fresh" role="status">뉴스를 불러오고 있어요.</p>
+    <button id="ask-news" class="ask" type="button">AI 요약</button>
   </header>
   <div class="cols">
     <div>
       <section id="must" hidden><h2>지금 볼 뉴스</h2><div></div></section>
-      <section id="sides" hidden><h2>양쪽 주장</h2><p class="dim" id="sides-note"></p><div></div></section>
+      <section id="sides"><div class="head"><h2>양쪽 주장</h2><button id="ask-sides" class="ask" type="button">AI로 비교하기</button></div><p class="dim" id="sides-note"></p><div></div></section>
       <section id="top" hidden><h2>인기</h2><div></div></section>
     </div>
     <section id="ai" hidden><h2>IT와 AI</h2><div></div></section>
   </div>
 </main>
+<dialog id="token" aria-labelledby="token-title">
+  <h2 id="token-title">AI 버튼 열쇠 넣기</h2>
+  <p>요금이 드는 버튼이라 주인만 누를 수 있게 열쇠가 필요해요. 처음 한 번만 넣으면 돼요.</p>
+  <ol>
+    <li><a id="token-link" target="_blank" rel="noopener noreferrer">GitHub에서 열쇠 만들기</a>를 여세요.</li>
+    <li>Repository access에서 Only select repositories를 고르고 morning-news를 선택하세요.</li>
+    <li>맨 아래 Generate token을 누르고, 나온 글자를 복사해 여기에 붙여 넣으세요.</li>
+  </ol>
+  <label for="token-text">열쇠</label>
+  <input id="token-text" type="password" autocomplete="off" placeholder="github_pat_...">
+  <p class="dim">이 컴퓨터의 크롬에만 저장돼요.</p>
+  <div class="end"><button id="token-cancel" type="button">취소</button><button id="token-save" class="main" type="button">저장하고 시작</button></div>
+</dialog>
 <dialog id="setup" aria-labelledby="setup-title">
   <h2 id="setup-title">동네와 근무일</h2>
   <p class="dim">이 컴퓨터의 크롬에만 저장되고 인터넷에는 올라가지 않아요.</p>

@@ -167,8 +167,10 @@ function news() {
 }
 function sides() {
   const s = data.sides, claims = s?.claims ?? [];
-  $("sides").hidden = !claims.length;
-  if (!claims.length) return;
+  if (!claims.length) {
+    $("sides-note").textContent = "버튼을 누르면 진보와 보수 쪽 주장을 나란히 정리해 드려요.";
+    return $("sides").lastElementChild.replaceChildren();
+  }
   $("sides-note").textContent = `${s.show}에서 나온 주장이에요. 사실로 확인된 내용이 아니에요.`;
   const side = (name, list, src) => el("div", { class: "note" }, el("h4", {}, name), ...list.map(t => el("p", {}, t)), el("div", { class: "links" }, ...src.map(x => link(x.u, x.o))));
   $("sides").lastElementChild.replaceChildren(...claims.map(c => el("div", { class: "claim" }, el("h3", {}, c.t),
@@ -182,7 +184,7 @@ function cost() {
   $("cost-usd").textContent = `약 ${c.usd.toFixed(2)}달러`;
   $("cost-bar").max = c.cap;
   $("cost-bar").value = c.usd;
-  $("cost-cap").textContent = `이 페이지가 쓴 양으로 계산했어요. ${c.cap}달러가 되면 요약을 멈춰요.`;
+  $("cost-cap").textContent = `이 페이지가 쓴 양으로 계산했어요. ${c.cap}달러가 되면 AI를 멈춰요. 버튼을 누를 때만 요금이 들어요.`;
 }
 function fresh(failed) {
   const f = $("fresh");
@@ -192,16 +194,65 @@ function fresh(failed) {
   f.textContent = `${ago(data.at)} ${data.outlets}개 매체에서 모았어요.` + (data.aiAt ? ` AI 요약은 ${ago(data.aiAt)} 썼어요.` : "") +
     (failed ? " 지금은 인터넷 연결이 안 돼요." : old ? " 자동 갱신이 멈춘 것 같아요." : "") + (data.note ? ` AI: ${data.note}` : "");
 }
-async function load() {
+async function load(now) {
   let failed = false;
   try {
-    const r = await fetch(`data.json?${Math.floor(Date.now() / 60e3)}`, { cache: "no-cache" });
+    const r = await fetch(`data.json?${Math.floor(Date.now() / (now ? 1e3 : 60e3))}`, { cache: "no-cache" });
     if (!r.ok) throw new Error(r.status);
     data = await r.json();
   } catch { failed = true; }
   if (data && data.at !== shown) { shown = data.at; news(); sides(); cost(); }
   fresh(failed);
 }
+
+// ---- the AI works only when asked ----
+
+// The button starts the page's own job on GitHub, which keeps the Google key. The result is published for the phone too.
+const JOB = "https://api.github.com/repos/haejackkorea-debug/morning-news/actions/workflows/news.yml/dispatches";
+const KEY = "morning-github";
+const ASK = { news: ["AI 요약", "요약하는 중이에요"], sides: ["AI로 비교하기", "비교하는 중이에요"] };
+$("token-link").href = "https://github.com/settings/personal-access-tokens/new?name=morning-news&target_name=haejackkorea-debug&expires_in=366&actions=write";
+let asking = null, wanted = null;
+function buttons() {
+  for (const k in ASK) {
+    $("ask-" + k).disabled = !!asking;
+    $("ask-" + k).textContent = ASK[k][asking === k ? 1 : 0];
+  }
+}
+const wait = ms => new Promise(r => setTimeout(r, ms));
+async function askAi(task) {
+  if (asking) return;
+  const key = read(KEY);
+  if (!key) { wanted = task; $("token-text").value = ""; $("token").showModal(); return; }
+  asking = task;
+  buttons();
+  let problem = null;
+  try {
+    await load();
+    const before = data?.ran ?? 0;
+    const r = await fetch(JOB, { method: "POST", headers: { Authorization: `Bearer ${key}`, Accept: "application/vnd.github+json" }, body: JSON.stringify({ ref: "main", inputs: { ai: task } }) });
+    if ([401, 403, 404].includes(r.status)) { localStorage.removeItem(KEY); throw new Error("열쇠가 맞지 않아요. 버튼을 다시 눌러 새 열쇠를 넣어 주세요."); }
+    if (!r.ok) throw new Error("GitHub가 요청을 받지 못했어요. 잠시 뒤에 다시 눌러 주세요.");
+    const end = Date.now() + 8 * 60e3;
+    while ((data?.ran ?? 0) === before) {
+      if (Date.now() > end) throw new Error("생각보다 오래 걸리고 있어요. 조금 뒤에 다시 확인해 주세요.");
+      await wait(8000);
+      await load(true);
+    }
+  } catch (e) { problem = e instanceof TypeError ? "인터넷 연결을 확인해 주세요." : e.message; }
+  asking = null;
+  buttons();
+  if (problem) { $("fresh").textContent = problem; $("fresh").className = "old"; }
+}
+for (const k in ASK) $("ask-" + k).addEventListener("click", () => askAi(k));
+$("token-cancel").addEventListener("click", () => $("token").close());
+$("token-save").addEventListener("click", () => {
+  const t = $("token-text").value.trim();
+  if (!/^[\w-]{20,300}$/.test(t)) return $("token-text").focus();
+  write(KEY, t);
+  $("token").close();
+  askAi(wanted);
+});
 
 // ---- light or dark ----
 

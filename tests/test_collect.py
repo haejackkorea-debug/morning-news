@@ -1,9 +1,13 @@
+import json
+import os
 import sys
+import tempfile
 import time
 import unittest
 from datetime import datetime
 from email.utils import formatdate
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import collect as c
@@ -72,15 +76,15 @@ class Brief(unittest.TestCase):
             asked.append(prompt)
             state["spent"] = {month: .01}
             n = prompt.count("## 묶음")
-            if len(asked) == 1:
+            if n == c.BATCH:
                 raise RuntimeError("broken answer")
             return [{"groups": [g], "title": "제목", "facts": [{"text": "사실", "src": [g * 2]}]} for g in range(1, n + 1)]
-        real, c.ask, compare, c.compare = c.ask, ask, c.compare, lambda *a: None
+        real, c.ask = c.ask, ask
         try:
             state = {}
             c.summarize("k", stories, state, NOW)
         finally:
-            c.ask, c.compare = real, compare
+            c.ask = real
         self.assertEqual(len(asked), 2)
         self.assertEqual(len(state["brief"]["items"]), 8)
 
@@ -102,12 +106,22 @@ class Brief(unittest.TestCase):
         self.assertEqual([v["id"] for v in c.shows(xml, at(5))], ["yester"])
         self.assertEqual([v["id"] for v in c.shows(xml, at(12))], ["today1", "yester"])
 
-    def test_slots(self):
-        at = lambda h: datetime(2026, 12, 23, h, 20, tzinfo=c.KST).timestamp()
-        self.assertTrue(c.slot_due(at(4), at(5)))
-        self.assertFalse(c.slot_due(at(5), at(11)))
-        self.assertTrue(c.slot_due(at(11), at(12)))
-        self.assertFalse(c.slot_due(at(16), at(23)))
+    def test_ai_works_only_when_asked(self):
+        def nothing(*a):
+            raise OSError("offline")
+        calls, ran = [], []
+        with tempfile.TemporaryDirectory() as d, mock.patch.multiple(
+                c, STATE=Path(d, "state.json"), OUT=Path(d, "data.json"), read_outlet=nothing, fetch=nothing,
+                summarize=lambda *a: calls.append("news"), two_sides=lambda *a: calls.append("sides")):
+            c.STATE.write_text(json.dumps({"at": int(NOW), "articles": [art("가", "국회 예산안 통과")]}))
+            for task in ("", "news", "", "sides", "anything else"):
+                with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "k", "AI_TASK": task}):
+                    c.main()
+                ran.append(json.loads(c.OUT.read_text())["ran"])
+        self.assertEqual(calls, ["news", "sides"])
+        self.assertEqual(ran[0], 0)
+        self.assertGreaterEqual(ran[1], int(NOW))
+        self.assertEqual(ran[2], ran[1])
 
 
 if __name__ == "__main__":

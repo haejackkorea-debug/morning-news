@@ -4,33 +4,37 @@ on:
     # GitHub skips most scheduled runs when it is busy, so ask often; "check" drops the ones that come too soon.
     - cron: "7,17,27,37,47,57 * * * *"
   workflow_dispatch:
+    inputs:
+      ai:
+        description: "news = AI 요약, sides = 양쪽 비교, 비워 두면 뉴스만"
+        type: string
+        default: ""
   push:
     branches: [main]
 permissions:
   contents: read
 jobs:
   check:
+    if: ${{ github.event_name == 'schedule' }}
     runs-on: ubuntu-latest
     permissions:
       deployments: read
     outputs:
       due: ${{ steps.age.outputs.due }}
-      at: ${{ steps.age.outputs.at }}
     steps:
       - id: age
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           due=true
-          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
-            last=$(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=github-pages&per_page=1" -q '.[0].created_at // "1970-01-01T00:00:00Z"')
-            [ $(( $(date +%s) - $(date -d "$last" +%s) )) -ge 2400 ] || due=false
-          fi
+          last=$(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=github-pages&per_page=1" -q '.[0].created_at // "1970-01-01T00:00:00Z"')
+          [ $(( $(date +%s) - $(date -d "$last" +%s) )) -ge 2400 ] || due=false
           echo "due=$due" | tee -a "$GITHUB_OUTPUT"
-          echo "at=$(date +%s)" >> "$GITHUB_OUTPUT"
   collect:
     needs: check
-    if: ${{ needs.check.outputs.due == 'true' }}
+    if: ${{ !cancelled() && (github.event_name != 'schedule' || needs.check.outputs.due == 'true') }}
+    outputs:
+      at: ${{ steps.now.outputs.at }}
     concurrency:
       group: news
     runs-on: ubuntu-latest
@@ -39,9 +43,11 @@ jobs:
       contents: read
       actions: write # keeps the schedule from being paused after 60 quiet days
     steps:
+      - id: now
+        run: echo "at=$(date +%s)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
-      - run: python3 -m unittest discover tests
-      - run: node tests/rules.test.mjs
+      - if: ${{ !inputs.ai }}
+        run: python3 -m unittest discover tests && node tests/rules.test.mjs
       - uses: actions/cache@v4
         with:
           path: state
@@ -50,6 +56,7 @@ jobs:
       - run: python3 collect.py
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          AI_TASK: ${{ inputs.ai }} # empty except when the button was pressed
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
@@ -60,7 +67,7 @@ jobs:
   deploy:
     needs: collect
     # Pages is free only for public repositories.
-    if: ${{ !github.event.repository.private }}
+    if: ${{ !cancelled() && needs.collect.result == 'success' && !github.event.repository.private }}
     runs-on: ubuntu-latest
     permissions:
       pages: write
@@ -74,8 +81,8 @@ jobs:
   # Starts the next run itself. The one-hour pause is the wait timer of the "hourly" environment, set in the
   # repository settings; it uses no runner. Without the timer this job does nothing.
   again:
-    needs: [check, collect, deploy]
-    if: ${{ !cancelled() && needs.check.outputs.due == 'true' }}
+    needs: [collect, deploy]
+    if: ${{ !cancelled() && needs.collect.result != 'skipped' }}
     runs-on: ubuntu-latest
     environment: hourly
     permissions:
@@ -84,7 +91,7 @@ jobs:
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
-          STARTED: ${{ needs.check.outputs.at }}
+          STARTED: ${{ needs.collect.outputs.at || 0 }}
         run: |
           now=$(date +%s)
           last=$(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=github-pages&per_page=1" -q '.[0].created_at // "1970-01-01T00:00:00Z"')

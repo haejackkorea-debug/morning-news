@@ -59,6 +59,11 @@ aside { position: sticky; top: 28px; align-self: start; display: grid; gap: 16px
 .tools { display: flex; justify-content: center; gap: 12px }
 
 main > header { display: flex; align-items: baseline; gap: 18px; flex-wrap: wrap; margin: 6px 0 22px }
+.ask { border: 0; border-radius: 999px; background: #2459d6; color: #fff; font-weight: 800; font-size: 15px; padding: 9px 20px; white-space: nowrap }
+.ask:disabled { background: var(--line); color: var(--dim); cursor: default }
+#ask-news { margin-left: auto }
+.head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px }
+dialog li { margin: 8px 0 }
 #fresh { color: var(--dim); font-size: 15px }
 #fresh.old { color: var(--red); font-weight: 700 }
 .cols { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 28px; align-items: start }
