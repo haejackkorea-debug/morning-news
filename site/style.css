@@ -68,7 +68,7 @@ dialog li { margin: 8px 0 }
 #fresh.old { color: var(--red); font-weight: 700 }
 .cols { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 28px; align-items: start }
 main section + section { margin-top: 32px }
-main section > div { margin-top: 12px; background: var(--card); border-radius: 24px; overflow: hidden }
+main section > div:not(.head) { margin-top: 12px; background: var(--card); border-radius: 24px; overflow: hidden }
 details + details { border-top: 1px solid var(--line) }
 summary { list-style: none; cursor: pointer; padding: 18px 24px }
 summary::-webkit-details-marker { display: none }
@@ -84,7 +84,7 @@ summary .meta { color: var(--dim); font-size: 14px }
 #must { --tone: var(--must); --tint: var(--must-fact) }
 #top { --tone: var(--top); --tint: var(--fact) }
 #ai { --tone: var(--tech); --tint: var(--tech-fact) }
-main section > h2 { color: var(--tone) }
+main section h2 { color: var(--tone) }
 .sum summary .lead { color: var(--dim) }
 .sum[open] summary h3 { color: var(--tone) }
 .sum[open] summary:hover { background: none }
