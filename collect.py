@@ -326,6 +326,10 @@ def number(stories):
 SPENDING = threading.Lock()
 
 
+class BadAnswer(RuntimeError):
+    """The AI answered, but not in a shape that can be read."""
+
+
 def ask(key, parts, state, month, name="items", schema=FACTS, low=False, timeout=240):
     """One Gemini call. Models that refuse a fixed shape are asked for plain JSON instead."""
     tries, cfgs = 0, [{"responseFormat": {"text": {"mimeType": "application/json", "schema": schema}}}, {"responseMimeType": "application/json"}, {}]
@@ -362,7 +366,7 @@ def ask(key, parts, state, month, name="items", schema=FACTS, low=False, timeout
             print("AI: topics", got["leftTopics"], "|", got.get("rightTopics"))
         return got[name]
     except (ValueError, KeyError):
-        raise RuntimeError("AI가 답을 제대로 만들지 못했어요.") from None
+        raise BadAnswer("AI가 답을 제대로 만들지 못했어요.") from None
 
 
 def to_items(answer, groups):
@@ -404,6 +408,14 @@ def monthly_cap():
     return float(os.environ.get("MONTHLY_CAP_USD") or 5)
 
 
+def ask_again(*args):
+    """A broken answer is usually bad luck, so it is worth one more try."""
+    try:
+        return ask(*args)
+    except BadAnswer:
+        return ask(*args)
+
+
 def summarize(key, stories, state, now):
     month, cap = month_of(now), monthly_cap()
     if state.get("spent", {}).get(month, 0) >= cap:
@@ -417,7 +429,7 @@ def summarize(key, stories, state, now):
     stories = [s for s, _ in groups]
     parts = [(k, number(stories[k:k + BATCH])) for k in range(0, len(stories), BATCH)]
     with ThreadPoolExecutor(4) as pool:  # side by side, because someone is waiting for the answer
-        jobs = [pool.submit(ask, key, prompt_for(part, EVERY), state, month) for _, part in parts]
+        jobs = [pool.submit(ask_again, key, prompt_for(part, EVERY), state, month) for _, part in parts]
     for (k, part), job in zip(parts, jobs):
         try:
             more = to_items(job.result(), part)

@@ -88,6 +88,13 @@ class Brief(unittest.TestCase):
         self.assertEqual(len(asked), 2)
         self.assertEqual(len(state["brief"]["items"]), 8)
 
+    def test_a_broken_answer_is_asked_for_once_more(self):
+        with mock.patch.object(c, "ask", side_effect=[c.BadAnswer("x"), ["ok"]]):
+            self.assertEqual(c.ask_again("k"), ["ok"])
+        with mock.patch.object(c, "ask", side_effect=c.BadAnswer("x")) as ask, self.assertRaises(c.BadAnswer):
+            c.ask_again("k")
+        self.assertEqual(ask.call_count, 2)
+
     def test_claims_are_balanced_and_sourced(self):
         left, right = {1: art("가", "[사설] 하나", "LEFT")}, {101: art("나", "[사설] 둘", "RIGHT")}
         show = {"u": "https://www.youtube.com/watch?v=abcdef"}
